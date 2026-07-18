@@ -272,12 +272,20 @@ from those rows.)
 ```
 /AI/pypi-wheels/
 ├── packages/            # the served dir (bind-mounted → /data/packages)
-├── staging/             # build area; validated, then rsynced into packages/
-└── tools/
-    ├── combos.tsv       # the manifest: torch, cuda, python, os_scope
-    ├── fetch_combo.sh   # per-combo downloader (pip download)
-    ├── fetch_pyg.sh     # per-combo pyg downloader
-    └── audit.py         # manifest ↔ directory consistency check
+├── staging/             # build area; validated, then copied into packages/
+├── tools/
+│   └── combos.tsv       # the manifest (project DATA): torch, cuda, python, os_scope
+└── .agents/skills/add-wheels/
+    ├── SKILL.md         # the workflow knowledge (skill)
+    └── scripts/         # the machinery (moved here from tools/)
+        ├── fetch_combo.sh   # per-combo downloader (pip download)
+        ├── fetch_pyg.sh     # per-combo pyg downloader
+        ├── fetch_all.sh     # loops the manifest through the two fetchers
+        ├── audit.py         # manifest ↔ directory consistency check
+        ├── publish.sh       # snapshot + copy into packages/ + restart
+        │                    #   (local or --remote over ssh)
+        ├── proxy.env        # network policy default (tools/proxy.env overrides)
+        └── versions.tsv     # torch → torchvision/triton mapping (skill data)
 ```
 
 `staging/` keeps half-built combos invisible to clients; publishing is an
@@ -287,17 +295,23 @@ line, land in the same flat dir once.
 
 ### 5.2 Manifest (`combos.tsv`)
 
-One row per (torch × cuda × python):
+One row per (torch × cuda × python), with an optional fifth column:
 
 ```
-torch	cuda	python	os_scope
-2.5.1	cu124	3.10	centos78,ubuntu22
-2.7.1	cu128	3.11	ubuntu22
+torch	cuda	python	os_scope	pyg
+2.5.1	cu124	3.10	ubuntu22
+2.7.1	cu128	3.10	ubuntu22	torch_scatter,torch_sparse
 ```
 
-`os_scope` is documentation + audit input (a `centos78` row asserts every
-wheel in its closure is `linux_x86_64`/`manylinux1`/`manylinux2014`/
-`manylinux_2_17` — see §6.2).
+- `os_scope`: documentation + audit input (a row containing `centos78` /
+  `glibc2.17` asserts every wheel in its closure is
+  `linux_x86_64`/`manylinux1`/`manylinux2014`/`manylinux_2_17` — see §6.2).
+- `pyg` (optional): `full` (default) | `none` | comma list of pyg package
+  names — handles torch-only rows and the reduced package set on torch ≥ 2.9
+  pages.
+- The torch → torchvision/triton mapping is skill **data**
+  (`.agents/skills/add-wheels/scripts/versions.tsv`), extended without
+  touching code; torchaudio always equals the torch version.
 
 ### 5.3 Download mechanism
 
@@ -370,7 +384,7 @@ dependency beyond the three verified sources.
 
 ## 6. Validation
 
-### 6.1 Static audit (`tools/audit.py`, run after every fetch)
+### 6.1 Static audit (`.agents/skills/add-wheels/scripts/audit.py`, run after every fetch)
 
 For every manifest row assert:
 
