@@ -17,8 +17,12 @@ if [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/certs/ca-certificates.crt ]]; then
     export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 fi
 
-# Network policy: official pytorch/pyg repos via the lab proxy, tsinghua direct.
-source "$(dirname "${BASH_SOURCE[0]}")/proxy.env"
+# Network policy: a project-local override (tools/proxy.env, next to the
+# manifest) wins; otherwise the skill's default proxy.env. Both are plain
+# shell and honor pre-set HTTPS_PROXY/NO_PROXY env vars.
+PRJ_PROXY="tools/proxy.env"
+SKILL_PROXY="$(dirname "${BASH_SOURCE[0]}")/proxy.env"
+if [[ -f "$PRJ_PROXY" ]]; then source "$PRJ_PROXY"; else source "$SKILL_PROXY"; fi
 
 TORCH="${1:?usage: fetch_combo.sh <torch> <cuda> <python> [dest]  e.g. 2.5.1 cu124 3.10}"
 CUDA="${2:?cuda line required, e.g. cu124}"
@@ -29,34 +33,20 @@ mkdir -p "$DEST"
 # python -> abi tag: 3.8 -> cp38, 3.10 -> cp310
 ABI="cp${PY//./}"
 
-# torch -> torchvision, exact mapping (verified 2026-07-18 against
-# download.pytorch.org and wheel METADATA pins). torchaudio == torch version.
-vision_for() {
-    case "$1" in
-        2.0.1) echo 0.15.2 ;; 2.1.2) echo 0.16.2 ;; 2.2.2) echo 0.17.2 ;;
-        2.3.1) echo 0.18.1 ;; 2.4.1) echo 0.19.1 ;; 2.5.1) echo 0.20.1 ;;
-        2.6.0) echo 0.21.0 ;; 2.7.0) echo 0.22.0 ;; 2.7.1) echo 0.22.1 ;;
-        2.8.0) echo 0.23.0 ;;
-        *) echo "ERROR: no torchvision mapping for torch $1 — extend vision_for() in $0" >&2; exit 2 ;;
-    esac
+# torch -> (torchvision, triton) from versions.tsv (skill data — add rows there
+# to support new torch releases; torchaudio always == torch version).
+# triton must be requested EXPLICITLY: during cross-environment downloads pip
+# evaluates `python_version` markers against the HOST interpreter, so torch's
+# marker-gated `triton==X; python_version < "3.1Y"` dependency is silently
+# dropped whenever the host python doesn't satisfy the marker.
+VERSIONS_TSV="$(dirname "${BASH_SOURCE[0]}")/versions.tsv"
+PAIR="$(awk -F'\t' -v t="$TORCH" '$1 == t {print $2 "\t" $3; found=1} END {exit !found}' "$VERSIONS_TSV")" || {
+    echo "ERROR: torch ${TORCH} not found in ${VERSIONS_TSV}." >&2
+    echo "Add a row (torch<TAB>torchvision<TAB>triton) — how to verify the" >&2
+    echo "values is documented in that file's header." >&2
+    exit 2
 }
-VISION="$(vision_for "$TORCH")"
-
-# torch -> triton (exact pins from wheel METADATA, verified 2026-07-18).
-# Must be fetched EXPLICITLY: during cross-environment downloads pip evaluates
-# `python_version` markers against the HOST interpreter, so torch's marker-
-# gated `triton==X; python_version < "3.1Y"` dependency is silently dropped
-# whenever the host python doesn't satisfy the marker.
-triton_for() {
-    case "$1" in
-        2.0.1) echo 2.0.0 ;; 2.1.2) echo 2.1.0 ;; 2.2.2) echo 2.2.0 ;;
-        2.3.1) echo 2.3.1 ;; 2.4.1) echo 3.0.0 ;; 2.5.1) echo 3.1.0 ;;
-        2.6.0) echo 3.2.0 ;; 2.7.0) echo 3.3.0 ;; 2.7.1) echo 3.3.1 ;;
-        2.8.0) echo 3.4.0 ;;
-        *) echo "ERROR: no triton mapping for torch $1 — extend triton_for() in $0" >&2; exit 2 ;;
-    esac
-}
-TRITON="$(triton_for "$TORCH")"
+IFS=$'\t' read -r VISION TRITON <<< "$PAIR"
 
 # Platform tags seen across all combos: torch<=2.6 era is linux_x86_64,
 # nvidia cu11/cu12 pins are manylinux1/2014, triton<=3.2 is manylinux_2_17,

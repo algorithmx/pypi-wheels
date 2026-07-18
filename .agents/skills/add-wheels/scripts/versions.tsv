@@ -1,0 +1,27 @@
+# versions.tsv — torch family version mapping (SKILL data, extend freely).
+# One row per torch version, TAB-separated:
+#   torch	torchvision	triton
+# torchaudio always equals the torch version (verified 2.0–2.13).
+#
+# Sources of truth when adding a row:
+#   - torchvision: the torch wheel's METADATA pins are the other way round —
+#     check the candidate torchvision wheel at
+#     https://download.pytorch.org/whl/<cuda>/torchvision/ ; its METADATA must
+#     contain `Requires-Dist: torch (==X.Y.Z)`. pip also enforces the match at
+#     fetch time (ResolutionImpossible on a wrong pair), so a bad row fails
+#     loudly, not silently.
+#   - triton: the torch wheel METADATA (`triton (==X) ; ... python_version ...`),
+#     e.g. via https://pypi.org/pypi/torch/<ver>/json (PyPI build — pins match).
+# Verified 2026-07-18 against wheel METADATA on download.pytorch.org.
+#
+#torch	torchvision	triton
+2.0.1	0.15.2	2.0.0
+2.1.2	0.16.2	2.1.0
+2.2.2	0.17.2	2.2.0
+2.3.1	0.18.1	2.3.1
+2.4.1	0.19.1	3.0.0
+2.5.1	0.20.1	3.1.0
+2.6.0	0.21.0	3.2.0
+2.7.0	0.22.0	3.3.0
+2.7.1	0.22.1	3.3.1
+2.8.0	0.23.0	3.4.0

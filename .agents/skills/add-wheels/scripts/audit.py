@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""audit.py — verify the wheel cache matches tools/combos.tsv.
+"""audit.py — verify the wheel cache matches the manifest (tools/combos.tsv).
+
+Manifest columns (TAB-separated): torch, cuda, python, os_scope[, pyg]
+  pyg: "full" (default when omitted), "none", or a comma list of package names
+       (e.g. "torch_scatter,torch_sparse").
 
 Checks, per manifest row (torch x cuda x python x os_scope):
   1. torch / torchvision / torchaudio wheels exist with the row's exact
-     <ver>+<cuda> local tag and the row's python ABI.
+     <ver>+<cuda> local tag and the row's python ABI (torchvision/triton
+     versions come from the skill's versions.tsv).
   2. The torch wheel's METADATA dependency closure: every nvidia-* / triton
      requirement (marker-filtered for the row's python) has a matching wheel.
      (Pure-python deps are left to the tsinghua fallback by design.)
-  3. pyg compiled extensions (torch_scatter, torch_sparse, torch_cluster,
-     torch_spline_conv, pyg_lib) exist with the matching +pt<maj><min><cuda>
-     tag and the row's python ABI.
-  4. centos78 rows: every wheel in the row's closure must carry only
-     glibc-2.17-compatible platform tags (linux_x86_64 / manylinux1 / 2010 /
-     2014 / 2_17 / any).
+  3. The row's pyg packages exist with the matching +pt<maj><min><cuda> tag
+     and the row's python ABI.
+  4. centos78 / glibc2.17 rows: every wheel in the row's closure must carry
+     only glibc-2.17-compatible platform tags (linux_x86_64 / manylinux1 /
+     2010 / 2014 / 2_17 / any).
   5. No sdists (*.tar.gz / *.zip) anywhere in the cache dir.
   6. Reverse check: wheels not claimed by any row are listed as warnings.
 
-Exit 0 = PASS, 1 = FAIL. Run from the repo root:  tools/audit.py [dir] [tsv]
+Exit 0 = PASS, 1 = FAIL. Run from the repo root:  audit.py [dir] [tsv]
 """
 from __future__ import annotations
 
@@ -29,13 +33,21 @@ from packaging.markers import Marker, default_environment
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
-# torch -> torchvision (keep in sync with fetch_combo.sh); torchaudio == torch
-VISION = {
-    "2.0.1": "0.15.2", "2.1.2": "0.16.2", "2.2.2": "0.17.2",
-    "2.3.1": "0.18.1", "2.4.1": "0.19.1", "2.5.1": "0.20.1",
-    "2.6.0": "0.21.0", "2.7.0": "0.22.0", "2.7.1": "0.22.1",
-    "2.8.0": "0.23.0",
-}
+
+def load_versions(path: Path) -> dict[str, tuple[str, str]]:
+    """torch -> (torchvision, triton) from the skill's versions.tsv."""
+    out = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split("\t")]
+        out[parts[0]] = (parts[1], parts[2])
+    return out
+
+
+# torchaudio always equals the torch version.
+VERSIONS = load_versions(Path(__file__).parent / "versions.tsv")
 
 CENTOS_OK_PLATFORMS = {
     "any",
@@ -46,11 +58,21 @@ CENTOS_OK_PLATFORMS = {
     "manylinux_2_17_x86_64",
 }
 
+# Base versions of the compiled pyg extensions (the +ptXXcuYYY tag is appended
+# to these). pyg_lib and any unlisted name are matched by tag suffix only.
+PYG_BASE = {
+    "torch_scatter": "2.1.2",
+    "torch_sparse": "0.6.18",
+    "torch_cluster": "1.6.3",
+    "torch_spline_conv": "1.2.2",
+}
+PYG_FULL = list(PYG_BASE) + ["pyg_lib"]
+
 # names whose closure we stock (everything else falls back to tsinghua)
 STOCKED_DEP = lambda n: n.startswith("nvidia-") or n == "triton"
 
 
-def read_rows(tsv: Path) -> list[tuple[str, str, str, str]]:
+def read_rows(tsv: Path) -> list[tuple[str, str, str, str, list[str]]]:
     rows = []
     for line in tsv.read_text().splitlines():
         line = line.strip()
@@ -58,8 +80,15 @@ def read_rows(tsv: Path) -> list[tuple[str, str, str, str]]:
             continue
         parts = [p.strip() for p in line.split("\t")]
         if len(parts) < 4:
-            sys.exit(f"bad row in {tsv}: {line!r} (need 4 tab-separated fields)")
-        rows.append((parts[0], parts[1], parts[2], parts[3]))
+            sys.exit(f"bad row in {tsv}: {line!r} (need >=4 tab-separated fields)")
+        pyg_spec = parts[4] if len(parts) > 4 and parts[4] else "full"
+        if pyg_spec == "none":
+            pyg_pkgs: list[str] = []
+        elif pyg_spec == "full":
+            pyg_pkgs = PYG_FULL
+        else:
+            pyg_pkgs = [p.strip() for p in pyg_spec.split(",") if p.strip()]
+        rows.append((parts[0], parts[1], parts[2], parts[3], pyg_pkgs))
     return rows
 
 
@@ -132,7 +161,7 @@ def marker_applies(req: Requirement, py: str) -> bool:
 
 def main() -> int:
     directory = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("staging")
-    tsv = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).parent / "combos.tsv"
+    tsv = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("tools/combos.tsv")
     if not directory.is_dir():
         sys.exit(f"cache dir {directory} does not exist")
     rows = read_rows(tsv)
@@ -150,7 +179,7 @@ def main() -> int:
         if entry is not None:
             claimed.add(entry["file"])
 
-    for torch_v, cuda, py, scope in rows:
+    for torch_v, cuda, py, scope, pyg_pkgs in rows:
         label = f"torch={torch_v} {cuda} py={py} [{scope}]"
         abi = "cp" + py.replace(".", "")
         maj, minor = torch_v.split(".")[:2]
@@ -159,11 +188,11 @@ def main() -> int:
         row_entries: list[tuple[str, dict | None]] = []
 
         # 1. torch family
-        if torch_v not in VISION:
-            sys.exit(f"no torchvision mapping for torch {torch_v} — extend VISION")
+        if torch_v not in VERSIONS:
+            sys.exit(f"torch {torch_v} not in versions.tsv — add a row there")
         family = [
             ("torch", f"{torch_v}+{cuda}"),
-            ("torchvision", f"{VISION[torch_v]}+{cuda}"),
+            ("torchvision", f"{VERSIONS[torch_v][0]}+{cuda}"),
             ("torchaudio", f"{torch_v}+{cuda}"),
         ]
         torch_entry = None
@@ -188,21 +217,21 @@ def main() -> int:
         else:
             closure.append(("closure (needs torch wheel)", None))
 
-        # 3. pyg extensions
+        # 3. pyg extensions (per-row list from the manifest's pyg column)
         pt = f"+pt{maj}{minor}{cuda}"
-        pyg = [
-            (f"torch_scatter==2.1.2{pt} ({abi})", idx.find("torch_scatter", f"2.1.2{pt}", abi)),
-            (f"torch_sparse==0.6.18{pt} ({abi})", idx.find("torch_sparse", f"0.6.18{pt}", abi)),
-            (f"torch_cluster==1.6.3{pt} ({abi})", idx.find("torch_cluster", f"1.6.3{pt}", abi)),
-            (f"torch_spline_conv==1.2.2{pt} ({abi})", idx.find("torch_spline_conv", f"1.2.2{pt}", abi)),
-            (f"pyg_lib *{pt} ({abi})", idx.find_suffix("pyg_lib", pt, abi)),
-        ]
+        pyg: list[tuple[str, dict | None]] = []
+        for name in pyg_pkgs:
+            if name in PYG_BASE:
+                ver = f"{PYG_BASE[name]}{pt}"
+                pyg.append((f"{name}=={ver} ({abi})", idx.find(name, ver, abi)))
+            else:
+                pyg.append((f"{name} *{pt} ({abi})", idx.find_suffix(name, pt, abi)))
 
         for msg, e in row_entries + closure + pyg:
             check(label, e is not None, msg, e)
 
-        # 4. centos78 platform audit over everything this row uses
-        if "centos78" in scope:
+        # 4. glibc-2.17 platform audit over everything this row uses
+        if "centos78" in scope or "glibc2.17" in scope:
             for msg, e in row_entries + closure + pyg:
                 if e is None:
                     continue

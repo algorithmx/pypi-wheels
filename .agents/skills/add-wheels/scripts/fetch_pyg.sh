@@ -16,10 +16,13 @@ if [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/certs/ca-certificates.crt ]]; then
     export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 fi
 
-# Network policy: data.pyg.org via the lab proxy (see proxy.env).
-source "$(dirname "${BASH_SOURCE[0]}")/proxy.env"
+# Network policy: project-local override (tools/proxy.env) wins; otherwise the
+# skill's default proxy.env (see fetch_combo.sh).
+PRJ_PROXY="tools/proxy.env"
+SKILL_PROXY="$(dirname "${BASH_SOURCE[0]}")/proxy.env"
+if [[ -f "$PRJ_PROXY" ]]; then source "$PRJ_PROXY"; else source "$SKILL_PROXY"; fi
 
-TORCH="${1:?usage: fetch_pyg.sh <torch> <cuda> <python> [dest]  e.g. 2.5.1 cu124 3.10}"
+TORCH="${1:?usage: fetch_pyg.sh <torch> <cuda> <python> [dest] [pkg1,pkg2,...]  e.g. 2.5.1 cu124 3.10}"
 CUDA="${2:?cuda line required, e.g. cu124}"
 PY="${3:?python version required, e.g. 3.10}"
 DEST="${4:-staging}"
@@ -27,9 +30,11 @@ mkdir -p "$DEST"
 
 ABI="cp${PY//./}"
 
-# torch >= 2.12 pages dropped cluster/spline_conv; override the package list
-# via PYG_PACKAGES if a page lacks one of these.
-read -r -a PKGS <<< "${PYG_PACKAGES:-torch_scatter torch_sparse torch_cluster torch_spline_conv pyg_lib}"
+# Package selection priority: $5 (comma list) > PYG_PACKAGES env > full set.
+# torch >= 2.12 pages dropped torch_cluster/torch_spline_conv — pass a shorter
+# list for those combos.
+DEFAULT_PKGS="torch_scatter,torch_sparse,torch_cluster,torch_spline_conv,pyg_lib"
+IFS=',' read -r -a PKGS <<< "${5:-${PYG_PACKAGES:-$DEFAULT_PKGS}}"
 
 PAGE="https://data.pyg.org/whl/torch-${TORCH}+${CUDA}.html"
 echo ">> ${PKGS[*]}  [${ABI}] from ${PAGE} -> ${DEST}"
