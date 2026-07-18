@@ -1,12 +1,18 @@
 services:
   pypiserver:
     build: .
+    # Pin the image name so the compose project does not derive it from the
+    # checkout's directory name (matters when the project is copied to
+    # another host/path, or the image is transferred via docker save/load).
+    image: pypi-wheels-pypiserver:latest
     container_name: pypiserver_test
     ports:
       - "8080:8080"
     volumes:
-      - /AI/pypi-wheels/packages:/data/packages
-      - /AI/pypi-wheels/logs:/data/logs
+      # Relative paths: resolved against the compose file's directory, so the
+      # project works from any checkout location without editing.
+      - ./packages:/data/packages
+      - ./logs:/data/logs
     # The invariant command (serve /data/packages via gunicorn), logging, and
     # the tsinghua fallback are all configured in the image. This `command:`
     # may only APPEND extra pypiserver flags (e.g. --port 8080); it must never
