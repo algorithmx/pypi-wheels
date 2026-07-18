@@ -1,6 +1,6 @@
 ---
 name: add-wheels
-description: Add wheels to the private pypiserver cache (packages/). Use when adding a new torch/torchvision/torchaudio + torch-geometric combo (torch x CUDA x python), restocking after upstream changes, or dropping in any other PyPI package. Covers the manifest (tools/combos.tsv), the fetch/audit/publish workflow in tools/, and the hard compatibility constraints (glibc, NVIDIA driver, python tags, pyg coverage).
+description: Add wheels to the private pypiserver cache (packages/). Use when adding a new torch/torchvision/torchaudio + torch-geometric combo (torch x CUDA x python), restocking after upstream changes, or dropping in any other PyPI package. Covers the project manifest (tools/combos.tsv), the fetch/audit/publish workflow (scripts in this skill's scripts/ dir), and the hard compatibility constraints (glibc, NVIDIA driver, python tags, pyg coverage).
 ---
 
 # add-wheels — extend the private PyPI wheel cache
@@ -17,7 +17,7 @@ The server (`docker-compose.yaml`, pypiserver) serves `packages/` flat and
    instead of a fallback.
 2. **Never fetch sdists**: every fetch uses `--only-binary=:all:`. A
    `*.tar.gz` in the cache means a client will attempt a 20-min CUDA source
-   build. `tools/audit.py` fails on any sdist.
+   build. The audit script (`scripts/audit.py`) fails on any sdist.
 3. **Publish via staging**: fetch into `staging/`, audit, then rsync into
    `packages/`. Never half-populate the served dir.
 4. After changing `packages/`, restart the container (`docker compose
@@ -52,35 +52,69 @@ The server (`docker-compose.yaml`, pypiserver) serves `packages/` flat and
 Tab-separated, `#` comments. One row per (torch × cuda × python):
 
 ```
-torch	cuda	python	os_scope
+torch	cuda	python	os_scope	pyg
 2.2.2	cu118	3.8	centos78
-2.5.1	cu124	3.10	ubuntu22
+2.5.1	cu124	3.10	ubuntu22	torch_scatter,torch_sparse
+2.9.1	cu128	3.12	ubuntu22	none
 ```
 
-`os_scope` drives the manylinux audit (centos78 rows reject 2_27/2_28 wheels).
+- `torchvision`/`torchaudio`/`triton` versions are derived from
+  `scripts/versions.tsv` (torchaudio always == torch).
+- `os_scope`: any value containing `centos78` or `glibc2.17` triggers the
+  glibc-2.17 platform audit; anything else is documentation only.
+- `pyg` (optional): `full` (default) | `none` | comma list of package names.
+  Use an explicit list for torch ≥ 2.9 (official pages drop
+  `torch_cluster`/`torch_spline_conv` at 2.12) or when a project needs only
+  some extensions.
+
+## Translating a user demand into a manifest row
+
+Demand arrives as e.g. "torch 2.4.x, CUDA 11.8, python 3.8, torch-geometric,
+on the centos box". Map it like this:
+
+1. **CUDA line** must run on the target's NVIDIA driver (table in
+   *Hard constraints*): pick the highest line the driver supports (cu118 for
+   drivers 450–524). GPU arch: V100/sm_70 is covered by all ≤ cu128 builds.
+2. **torch build exists**: check the availability table — e.g. cu118 tops out
+   at torch 2.7.1, cu121 at 2.5.1, cu124 at 2.6.0.
+3. **python tag exists** for that torch (cp38 ≤ 2.4.1, cp39 dropped ≥ 2.9, …).
+4. **OS glibc**: for glibc 2.17 hosts (centos78), torch ≤ 2.6.0 and CUDA ∈
+   {cu118,cu121,cu124} — and the scope column must contain `centos78`.
+5. **pyg page exists** for the (torch × cuda) pair (coverage table); choose
+   the `pyg` column accordingly (cp313 needs torch ≥ 2.8 for all extensions).
+6. If the torch version is not yet in `scripts/versions.tsv`, add it there
+   first (how-to in that file's header — pip double-checks the
+   torch↔torchvision pair at fetch time and fails loudly on a mismatch).
+
+Then: add the row → fetch → audit → publish (below).
 
 ## Workflow for a torch combo
 
-Network rules (enforced by `tools/proxy.env`, sourced by the fetch scripts):
-official pytorch/pyg repos (`download.pytorch.org`, `data.pyg.org`) **must** go
-through the lab HTTP proxy `http://192.168.1.22:10078`; tsinghua goes direct
-(`NO_PROXY`). The scripts also set `SSL_CERT_FILE` to the system CA bundle
-(miniconda's own bundle lacks this network's CA).
+Network rules (enforced by `scripts/proxy.env` in this skill, sourced by the
+fetch scripts): official pytorch/pyg repos (`download.pytorch.org`,
+`data.pyg.org`) **must** go through the lab HTTP proxy
+`http://192.168.1.22:10078`; tsinghua goes direct (`NO_PROXY`). The scripts
+also set `SSL_CERT_FILE` to the system CA bundle (miniconda's own bundle
+lacks this network's CA).
+
+All commands run from the **repo root**; the machinery lives in this skill:
 
 ```bash
+SK=.agents/skills/add-wheels/scripts
+
 # 1. edit tools/combos.tsv — add/adjust rows
 
 # 2. fetch everything into staging/ (torch family + nvidia/triton closure
 #    from download.pytorch.org (+tsinghua), pyg wheels from data.pyg.org)
-tools/fetch_all.sh                      # all rows
-tools/fetch_combo.sh 2.5.1 cu124 3.10   # one row, torch family only
-tools/fetch_pyg.sh    2.5.1 cu124 3.10  # one row, pyg extensions only
+$SK/fetch_all.sh                      # all rows
+$SK/fetch_combo.sh 2.5.1 cu124 3.10   # one row, torch family only
+$SK/fetch_pyg.sh    2.5.1 cu124 3.10  # one row, pyg extensions only
 
 # 3. validate
-tools/audit.py                          # staging/ vs combos.tsv
+$SK/audit.py                          # staging/ vs tools/combos.tsv
 
 # 4. publish (snapshot + copy into packages/ + restart) + smoke test
-tools/publish.sh                        # handles the uid-9898 ownership via docker
+$SK/publish.sh                        # handles the uid-9898 ownership via docker
 curl -s localhost:8080/simple/torch/ | head
 ```
 
@@ -98,6 +132,32 @@ docker compose up -d`, then re-check.
    real GPU op on the target host (driver-level compat only surfaces at
    kernel launch). See plan §6.3 for exact commands.
 
+## Portability — running the pipeline on another (build) server
+
+The skill is self-contained; the only per-server knobs are:
+
+- **Proxy**: copy `scripts/proxy.env` to `tools/proxy.env` in the checkout and
+  edit it there — the project-local file wins over the skill default. Setting
+  `HTTPS_PROXY`/`NO_PROXY` in the environment wins over both. On a network
+  with direct access to all sources, `tools/proxy.env` can be an empty file.
+- **The server itself is not needed for building**: any machine that can
+  reach the three sources (pytorch index, tsinghua, data.pyg.org) can fetch
+  and audit. Transfer + publish over ssh:
+
+```bash
+SK=.agents/skills/add-wheels/scripts
+# on the build machine, from the repo root:
+$SK/fetch_all.sh  tools/combos.tsv staging     # + $SK/audit.py
+$SK/publish.sh staging --remote user@pypi-host:/srv/pypi-wheels
+```
+
+  Remote mode rsyncs into the remote checkout's `staging/` and runs
+  `publish.sh` there (the remote snapshots, copies into `packages/`, and
+  restarts its own container). Needs ssh key auth and this project checked
+  out on the server.
+- **versions.tsv is shared skill data**: extend it on whichever machine you
+  work; it travels with the skill.
+
 ## Adding a plain PyPI package (non-torch)
 
 Only needed for things tsinghua cannot serve correctly — otherwise let the
@@ -109,7 +169,7 @@ python3 -m pip download --dest staging/ \
   --python-version 3.10 --implementation cp --abi cp310 \
   --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 \
   --only-binary=:all: <pkg>==<ver>
-tools/audit.py   # then publish as above
+.agents/skills/add-wheels/scripts/audit.py   # then publish as above
 ```
 
 ## Client pinning rules (remind users)
