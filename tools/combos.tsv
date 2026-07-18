@@ -1,0 +1,24 @@
+# combos.tsv — wheel-cache manifest (FIRST WAVE, agreed 2026-07-18)
+# One row per (torch x cuda x python) combo to stock into packages/.
+# Columns are TAB-separated:
+#   torch     torch version (torchvision/torchaudio derived per the verified mapping)
+#   cuda      CUDA line: cu118 | cu121 | cu124 | cu126 | cu128
+#   python    python version, e.g. 3.10 -> cp310
+#   os_scope  centos78 | ubuntu22   (drives the manylinux audit + e2e target)
+#
+# Environment constraints (verified 2026-07-18, see notes/wheel-cache-build-plan.md):
+#   centos78 host (cube165): CentOS 7, glibc 2.17, python 3.8,
+#     2x Tesla V100 (sm_70), NVIDIA driver 515.43.04.
+#     - python 3.8  -> torch <= 2.4.1 (cp38 wheels stop there); pyg pages carry cp38
+#     - driver 515  -> cu118 ONLY. CUDA 11.x minor-version compatibility covers
+#                      drivers 450..524; CUDA 12.x wheels need driver >= 525, so
+#                      cu121/cu124/cu126/cu128 cannot run on this host.
+#   ubuntu22 hosts: python 3.10; any CUDA line (glibc 2.35).
+#
+# pyg compiled wheels (scatter/sparse/cluster/spline_conv/pyg_lib) are fetched
+# for every row; cp38 and cp310 verified present on the respective pages.
+#
+#torch	cuda	python	os_scope
+2.2.2	cu118	3.8	centos78
+2.5.1	cu124	3.10	ubuntu22
+2.7.1	cu128	3.10	ubuntu22
