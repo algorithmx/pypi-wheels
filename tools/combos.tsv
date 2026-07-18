@@ -1,10 +1,15 @@
 # combos.tsv — wheel-cache manifest (FIRST WAVE, agreed 2026-07-18)
 # One row per (torch x cuda x python) combo to stock into packages/.
 # Columns are TAB-separated:
-#   torch     torch version (torchvision/torchaudio derived per the verified mapping)
+#   torch     torch version (torchvision/torchaudio/triton resolved from
+#             .agents/skills/add-wheels/scripts/versions.tsv)
 #   cuda      CUDA line: cu118 | cu121 | cu124 | cu126 | cu128
 #   python    python version, e.g. 3.10 -> cp310
-#   os_scope  centos78 | ubuntu22   (drives the manylinux audit + e2e target)
+#   os_scope  centos78 | ubuntu22   (centos78 == glibc 2.17 audit; any value
+#             containing "centos78" or "glibc2.17" triggers it)
+#   pyg       (optional) full (default) | none | comma list, e.g.
+#             torch_scatter,torch_sparse   (torch >= 2.12 pages dropped
+#             torch_cluster/torch_spline_conv — use an explicit list there)
 #
 # Environment constraints (verified 2026-07-18, see notes/wheel-cache-build-plan.md):
 #   centos78 host (cube165): CentOS 7, glibc 2.17, python 3.8,
@@ -18,7 +23,7 @@
 # pyg compiled wheels (scatter/sparse/cluster/spline_conv/pyg_lib) are fetched
 # for every row; cp38 and cp310 verified present on the respective pages.
 #
-#torch	cuda	python	os_scope
+#torch	cuda	python	os_scope	pyg
 2.2.2	cu118	3.8	centos78
 2.5.1	cu124	3.10	ubuntu22
 2.7.1	cu128	3.10	ubuntu22
