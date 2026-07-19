@@ -11,7 +11,7 @@ Checks, per manifest row (torch x cuda x python x os_scope):
      versions come from the skill's versions.tsv).
   2. The torch wheel's METADATA dependency closure: every nvidia-* / triton
      requirement (marker-filtered for the row's python) has a matching wheel.
-     (Pure-python deps are left to the tsinghua fallback by design.)
+     (Pure-python deps are left to the runtime fallback by design.)
   3. The row's pyg packages exist with the matching +pt<maj><min><cuda> tag
      and the row's python ABI.
   4. centos78 / glibc2.17 rows: every wheel in the row's closure must carry
@@ -68,7 +68,7 @@ PYG_BASE = {
 }
 PYG_FULL = list(PYG_BASE) + ["pyg_lib"]
 
-# names whose closure we stock (everything else falls back to tsinghua)
+# names whose closure we stock (everything else uses the runtime fallback)
 STOCKED_DEP = lambda n: n.startswith("nvidia-") or n == "triton"
 
 

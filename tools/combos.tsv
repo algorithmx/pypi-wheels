@@ -27,3 +27,6 @@
 2.2.2	cu118	3.8	centos78
 2.5.1	cu124	3.10	ubuntu22
 2.7.1	cu128	3.10	ubuntu22
+2.7.1	cu128	3.12	ubuntu22
+2.8.0	cu128	3.10	ubuntu22
+2.8.0	cu128	3.12	ubuntu22

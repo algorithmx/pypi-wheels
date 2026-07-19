@@ -1,6 +1,7 @@
-# CLAUDE.md
+Pypi Private Server Dockerized 
+===
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance for working with code in this repository.
 
 ## What this project is
 
@@ -9,6 +10,44 @@ A **private PyPI mirror** built on [pypiserver](https://github.com/pypiserver/py
 The client configures **exactly one index** (the private server) and installs normally — torch families come from the mirror, everything else transparently from Tsinghua.
 
 This exists because public mirrors frequently serve the wrong `torch+cuda` build or mix CUDA toolkit versions within one install.
+
+## What is a Python wheel?
+
+A **wheel** is Python’s standard **built (binary) distribution** format: a ZIP archive with the `.whl` extension that already contains the package as it would be installed (pure Python and/or pre-compiled extensions). Installers such as pip only need to unpack and place files — no build step, no compiler, no running `setup.py` on the client.
+
+Wheels are defined by [PEP 427](https://peps.python.org/pep-0427/) (historical) and the live [Binary distribution format](https://packaging.python.org/en/latest/specifications/binary-distribution-format/) spec. The other common format on PyPI is an **sdist** (source distribution, typically `*.tar.gz`), which must be built at install time. This mirror stocks **wheels only** (`--only-binary=:all:`) so clients never attempt a CUDA source build.
+
+### Wheel filename convention
+
+Every wheel pip downloads (or a mirror serves) follows:
+
+```text
+{distribution}-{version}(-{build tag})?-{python tag}-{abi tag}-{platform tag}.whl
+```
+
+Components are separated by `-`. None of the components may contain a bare `-` after normalization (names use `_` instead). The last three segments before `.whl` are the **compatibility tags** ([PEP 425](https://peps.python.org/pep-0425/) / [platform compatibility tags](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/)).
+
+| Component | Meaning | Examples |
+|---|---|---|
+| **distribution** | Normalized package name (`-_.` runs → `_`, lowercased) | `torch`, `torch_scatter`, `nvidia_cublas_cu12` |
+| **version** | Normalized [PEP 440](https://packaging.python.org/en/latest/specifications/version-specifiers/) version; may include a **local version** after `+` | `2.5.1`, `2.5.1+cu124`, `2.1.2+pt25cu124` |
+| **build tag** *(optional)* | Tie-breaker when name/version/tags match; must start with a digit | `1`, `2` → `…-1-py3-none-any.whl` |
+| **python tag** | Interpreter / language version the wheel targets | `py3` (any Python 3), `cp310` (CPython 3.10), `py2.py3` (compressed multi-tag) |
+| **abi tag** | Application Binary Interface requirement | `none` (pure Python), `cp310` / `cp310m` (CPython ABI), `abi3` (stable ABI) |
+| **platform tag** | OS / CPU / glibc baseline | `any`, `linux_x86_64`, `manylinux_2_17_x86_64`, `manylinux2014_x86_64`, `win_amd64`, `macosx_11_0_arm64` |
+
+### Examples (how to read a filename)
+
+| Filename | Reading |
+|---|---|
+| `requests-2.31.0-py3-none-any.whl` | Pure Python; any Python 3; any OS/CPU |
+| `numpy-1.26.0-cp312-cp312-manylinux_2_17_x86_64.whl` | CPython 3.12 only; compiled; Linux x86_64 with glibc ≥ 2.17 |
+| `torch-2.5.1+cu124-cp310-cp310-linux_x86_64.whl` | Local version `+cu124` (CUDA 12.4 build); CPython 3.10; Linux x86_64 |
+| `torch_scatter-2.1.2+pt25cu124-cp310-cp310-linux_x86_64.whl` | PyG extension pinned to torch 2.5 + cu124 via local version |
+
+**pip selection:** the installer matches the three compatibility tags against the *current* interpreter, ABI, and platform. A pure wheel (`py3-none-any`) installs everywhere; a `cp310-cp310-manylinux_2_17_x86_64` wheel only installs on CPython 3.10 on a matching Linux glibc baseline. Local versions (`+cu124`, `+pt25cu124`) sort *after* the bare version and are how this mirror distinguishes CUDA (and pyg) builds of the same release — see [Local-version resolution semantics](#local-version-resolution-semantics-relevant-when-advising-users) below.
+
+**Inside the archive** (not the filename): `{name}-{version}.dist-info/` holds `METADATA`, `WHEEL`, and `RECORD` (file list + hashes). That metadata is what `audit.py` validates after fetch.
 
 ## Critical architectural invariants (read before changing anything)
 

@@ -28,3 +28,5 @@
 172.18.0.1 - - [18/Jul/2026:15:10:43 +0000] "GET /simple/torch/ HTTP/1.1" 200 903 "-" "curl/8.5.0"
 172.18.0.1 - - [18/Jul/2026:23:50:54 +0000] "GET /v1/models HTTP/1.1" 404 738 "-" "Zed/1.11.3+stable.326.952d712dac48a4af2c54fb22c82d82a9d69b72d4 (linux; x86_64)"
 172.18.0.1 - - [18/Jul/2026:23:50:55 +0000] "GET /v1/models HTTP/1.1" 404 738 "-" "Zed/1.11.3+stable.326.952d712dac48a4af2c54fb22c82d82a9d69b72d4 (linux; x86_64)"
+172.18.0.1 - - [19/Jul/2026:03:14:05 +0000] "GET /simple/torch/ HTTP/1.1" 200 1575 "-" "curl/8.5.0"
+172.18.0.1 - - [19/Jul/2026:03:14:05 +0000] "GET /simple/not-a-real-pkg/ HTTP/1.1" 303 0 "-" "curl/8.5.0"

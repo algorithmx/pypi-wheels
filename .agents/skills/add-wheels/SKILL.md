@@ -1,13 +1,37 @@
 ---
 name: add-wheels
-description: Add wheels to the private pypiserver cache (packages/). Use when adding a new torch/torchvision/torchaudio + torch-geometric combo (torch x CUDA x python), restocking after upstream changes, or dropping in any other PyPI package. Covers the project manifest (tools/combos.tsv), the fetch/audit/publish workflow (scripts in this skill's scripts/ dir), and the hard compatibility constraints (glibc, NVIDIA driver, python tags, pyg coverage).
+description: Add wheels to the private pypiserver cache (packages/) from official sources only. Use when adding a new torch/torchvision/torchaudio + torch-geometric combo (torch x CUDA x python), restocking after upstream changes, or dropping in any other PyPI package. Covers the project manifest (tools/combos.tsv), the official-source fetch/audit/verify/publish workflow (scripts in this skill's scripts/ dir), and the hard compatibility constraints (glibc, NVIDIA driver, python tags, pyg coverage).
 ---
 
 # add-wheels — extend the private PyPI wheel cache
 
-The server (`docker-compose.yaml`, pypiserver) serves `packages/` flat and
-302-falls-back to tsinghua for anything absent. Background:
-`notes/wheel-cache-build-plan.md` (verified facts), `notes/private-pypi-server-design.md`.
+The private pypiserver (`docker-compose.yaml`) serves `packages/` flat and
+302-falls-back to tsinghua at runtime for anything absent. **Tsinghua is the
+runtime source by choice, but it is NOT a build source.** This server's whole
+reason for being is to pre-stock the wheels that tsinghua cannot serve
+correctly — the `+cuXXX` torch family builds, the matching nvidia CUDA
+runtimes, triton, and the compiled torch-geometric extensions — so that client
+installs succeed without trusting tsinghua for those packages.
+
+## Bitter lesson: never build the cache from tsinghua
+
+We learned the hard way that the tsinghua PyPI mirror is **heavily contaminated**
+for the wheels behind this cache: torch `+cuXXX` builds are missing or wrong,
+nvidia wheels are unreliable, and sdists slip in. A single contaminated wheel
+in `packages/` poisons every client because pypiserver will never fall back for
+a package name that exists locally.
+
+Therefore:
+
+- **All cache builds use official sources only**: `download.pytorch.org`,
+  `pypi.org`, and `data.pyg.org`.
+- **All fetches go through the lab proxy** (`192.168.1.22:10078`) so the
+  official sources are reachable.
+- **Every wheel is hash-verified** against the official source before publish.
+- **Chinese mirrors are forbidden in fetch scripts.** They remain available only
+  as the runtime fallback for packages we deliberately do not stock.
+
+Background: `notes/wheel-cache-build-plan.md`, `notes/private-pypi-server-design.md`.
 
 ## Invariants — read before touching anything
 
@@ -15,14 +39,17 @@ The server (`docker-compose.yaml`, pypiserver) serves `packages/` flat and
    pypiserver never falls back for it. Stock a name only completely (every
    python tag in the manifest), or users get hard "no matching distribution"
    instead of a fallback.
-2. **Never fetch sdists**: every fetch uses `--only-binary=:all:`. A
+2. **Official sources only**: cache builds fetch exclusively from
+   `download.pytorch.org`, `pypi.org`, and `data.pyg.org` through the lab proxy.
+   Chinese mirrors are never used as download sources.
+3. **Never fetch sdists**: every fetch uses `--only-binary=:all:`. A
    `*.tar.gz` in the cache means a client will attempt a 20-min CUDA source
    build. The audit script (`scripts/audit.py`) fails on any sdist.
-3. **Publish via staging**: fetch into `staging/`, audit, then rsync into
-   `packages/`. Never half-populate the served dir.
-4. After changing `packages/`, restart the container (`docker compose
+4. **Publish via staging**: fetch into `staging/`, audit and verify, then copy
+   into `packages/`. Never half-populate the served dir.
+5. After changing `packages/`, restart the container (`docker compose
    restart`) — pypiserver scans the dir at startup.
-5. **Cross-download marker trap**: `pip download --python-version X` evaluates
+6. **Cross-download marker trap**: `pip download --python-version X` evaluates
    `python_version` dependency markers against the HOST python, so marker-
    gated deps (notably torch's `triton==X; python_version < "3.1Y"`) are
    silently dropped when the host doesn't match. `fetch_combo.sh` therefore
@@ -90,12 +117,12 @@ Then: add the row → fetch → audit → publish (below).
 
 ## Workflow for a torch combo
 
-Network rules (enforced by `scripts/proxy.env` in this skill, sourced by the
-fetch scripts): official pytorch/pyg repos (`download.pytorch.org`,
-`data.pyg.org`) **must** go through the lab HTTP proxy
-`http://192.168.1.22:10078`; tsinghua goes direct (`NO_PROXY`). The scripts
-also set `SSL_CERT_FILE` to the system CA bundle (miniconda's own bundle
-lacks this network's CA).
+Network rules (enforced by `scripts/proxy.env` and hard-coded index URLs in the
+fetch scripts): all cache fetches use official sources (`download.pytorch.org`,
+`pypi.org`, `data.pyg.org`) **through the lab HTTP proxy**
+`http://192.168.1.22:10078`. Chinese mirrors are not configured as indices and
+are not reachable during fetch. The scripts also set `SSL_CERT_FILE` to the
+system CA bundle (miniconda's own bundle lacks this network's CA).
 
 All commands run from the **repo root**; the machinery lives in this skill:
 
@@ -104,14 +131,16 @@ SK=.agents/skills/add-wheels/scripts
 
 # 1. edit tools/combos.tsv — add/adjust rows
 
-# 2. fetch everything into staging/ (torch family + nvidia/triton closure
-#    from download.pytorch.org (+tsinghua), pyg wheels from data.pyg.org)
+# 2. fetch everything into staging/ from official sources only
+#    (torch family + nvidia/triton closure from download.pytorch.org + pypi.org,
+#     pyg wheels from data.pyg.org)
 $SK/fetch_all.sh                      # all rows
 $SK/fetch_combo.sh 2.5.1 cu124 3.10   # one row, torch family only
 $SK/fetch_pyg.sh    2.5.1 cu124 3.10  # one row, pyg extensions only
 
 # 3. validate
 $SK/audit.py                          # staging/ vs tools/combos.tsv
+$SK/verify_official.py staging        # verify every wheel against official sources
 
 # 4. publish (snapshot + copy into packages/ + restart) + smoke test
 $SK/publish.sh                        # handles the uid-9898 ownership via docker
@@ -132,6 +161,22 @@ docker compose up -d`, then re-check.
    real GPU op on the target host (driver-level compat only surfaces at
    kernel launch). See plan §6.3 for exact commands.
 
+## Cleanup after a successful publish
+
+`publish.sh` creates a hardlink snapshot `packages.YYYYMMDDhhmm/` before
+copying new wheels. These directories are owned by the pypiserver uid (9898),
+so use the same docker path for removal.
+
+- **Keep the most recent snapshot** as a rollback target until you are confident
+  the new wheels work in production.
+- **Remove older snapshots** to reclaim space:
+  ```bash
+  docker run --rm -v "$(pwd):/w" alpine rm -rf /w/packages.202607182310
+  ```
+- **`staging/`** can be removed if you are tight on disk, but keeping it makes
+  future `fetch_all.sh` runs idempotent and fast. It is the canonical fetch
+  workspace.
+
 ## Portability — running the pipeline on another (build) server
 
 The skill is self-contained; the only per-server knobs are:
@@ -141,8 +186,8 @@ The skill is self-contained; the only per-server knobs are:
   `HTTPS_PROXY`/`NO_PROXY` in the environment wins over both. On a network
   with direct access to all sources, `tools/proxy.env` can be an empty file.
 - **The server itself is not needed for building**: any machine that can
-  reach the three sources (pytorch index, tsinghua, data.pyg.org) can fetch
-  and audit. Transfer + publish over ssh:
+  reach the official sources (download.pytorch.org, pypi.org, data.pyg.org)
+  through the lab proxy can fetch and audit. Transfer + publish over ssh:
 
 ```bash
 SK=.agents/skills/add-wheels/scripts
@@ -160,16 +205,19 @@ $SK/publish.sh staging --remote user@pypi-host:/srv/pypi-wheels
 
 ## Adding a plain PyPI package (non-torch)
 
-Only needed for things tsinghua cannot serve correctly — otherwise let the
-fallback handle it.
+Only stock plain PyPI packages when the runtime tsinghua fallback cannot serve
+them correctly. Fetch from the official PyPI index, then audit **and**
+verify_official before publishing.
 
 ```bash
 python3 -m pip download --dest staging/ \
-  --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+  --index-url https://pypi.org/simple \
   --python-version 3.10 --implementation cp --abi cp310 \
   --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 \
   --only-binary=:all: <pkg>==<ver>
-.agents/skills/add-wheels/scripts/audit.py   # then publish as above
+.agents/skills/add-wheels/scripts/audit.py
+.agents/skills/add-wheels/scripts/verify_official.py staging
+# then publish as above
 ```
 
 ## Client pinning rules (remind users)

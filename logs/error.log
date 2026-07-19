@@ -59,3 +59,10 @@
 [2026-07-18 23:50:00 +0000] [1] [INFO] Listening at: http://0.0.0.0:8080 (1)
 [2026-07-18 23:50:00 +0000] [1] [INFO] Using worker: gevent
 [2026-07-18 23:50:00 +0000] [28] [INFO] Booting worker with pid: 28
+[2026-07-19 02:44:14 +0000] [1] [INFO] Handling signal: term
+[2026-07-19 02:44:14 +0000] [28] [INFO] Worker exiting (pid: 28)
+[2026-07-19 02:44:14 +0000] [1] [INFO] Shutting down: Master
+[2026-07-19 02:44:18 +0000] [1] [INFO] Starting gunicorn 20.0.4
+[2026-07-19 02:44:18 +0000] [1] [INFO] Listening at: http://0.0.0.0:8080 (1)
+[2026-07-19 02:44:18 +0000] [1] [INFO] Using worker: gevent
+[2026-07-19 02:44:18 +0000] [29] [INFO] Booting worker with pid: 29

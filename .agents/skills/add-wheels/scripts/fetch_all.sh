@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # fetch_all.sh [combos.tsv] [dest]
 #
-# Fetch every row of the manifest (torch family + pyg extensions) into the
-# staging dir. Idempotent: pip keeps already-downloaded files, so re-runs
-# only fetch what is missing.
+# Fetch every row of the manifest (torch family + pyg extensions) from official
+# sources only into the staging dir. Idempotent: pip keeps already-downloaded
+# files, so re-runs only fetch what is missing.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

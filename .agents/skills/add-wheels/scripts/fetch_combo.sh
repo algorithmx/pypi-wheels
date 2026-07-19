@@ -5,9 +5,9 @@
 # exact dependency closure (nvidia-*, triton, pure-python deps) for ONE
 # (torch x cuda x python) combo into the staging dir.
 #
-# Sources: download.pytorch.org (torch family, nvidia mirror) with tsinghua
-# as the extra index. Cross-environment download: works for any target
-# python/platform regardless of the host interpreter.
+# Sources: download.pytorch.org (torch family, nvidia mirror) with the
+# official PyPI simple index as the extra index. Cross-environment download:
+# works for any target python/platform regardless of the host interpreter.
 set -euo pipefail
 
 # This host's miniconda python ships its own CA bundle which lacks the
@@ -17,12 +17,34 @@ if [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/certs/ca-certificates.crt ]]; then
     export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 fi
 
+# Bitter-lesson guard: never let pip pick up a Chinese mirror from the
+# environment or config. Command-line index flags override config files, but
+# pip still merges extra-index-urls from env vars. Purge them.
+for var in PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST; do
+    if [[ "${!var:-}" == *"tsinghua"* || "${!var:-}" == *"aliyun"* || "${!var:-}" == *"douban"* || "${!var:-}" == *"ustc"* || "${!var:-}" == *"tuna"* ]]; then
+        echo "ERROR: ${var} points to a Chinese mirror (${!var}). Cache builds require official sources." >&2
+        exit 2
+    fi
+    unset "${var}" 2>/dev/null || true
+done
+
 # Network policy: a project-local override (tools/proxy.env, next to the
 # manifest) wins; otherwise the skill's default proxy.env. Both are plain
 # shell and honor pre-set HTTPS_PROXY/NO_PROXY env vars.
 PRJ_PROXY="tools/proxy.env"
 SKILL_PROXY="$(dirname "${BASH_SOURCE[0]}")/proxy.env"
 if [[ -f "$PRJ_PROXY" ]]; then source "$PRJ_PROXY"; else source "$SKILL_PROXY"; fi
+
+# After sourcing proxy.env, double-check that HTTPS_PROXY is set and that no
+# Chinese mirror ended up in NO_PROXY.
+if [[ -z "${HTTPS_PROXY:-}" && -z "${https_proxy:-}" ]]; then
+    echo "ERROR: HTTPS_PROXY is not set. Cache builds must go through the lab proxy." >&2
+    exit 2
+fi
+if [[ "${NO_PROXY:-}" == *"tsinghua"* || "${NO_PROXY:-}" == *"aliyun"* || "${NO_PROXY:-}" == *"douban"* || "${NO_PROXY:-}" == *"ustc"* || "${NO_PROXY:-}" == *"tuna"* ]]; then
+    echo "ERROR: NO_PROXY contains a Chinese mirror entry (${NO_PROXY}). Remove it." >&2
+    exit 2
+fi
 
 TORCH="${1:?usage: fetch_combo.sh <torch> <cuda> <python> [dest]  e.g. 2.5.1 cu124 3.10}"
 CUDA="${2:?cuda line required, e.g. cu124}"
@@ -67,7 +89,7 @@ echo ">> torch==${TORCH}+${CUDA} torchvision==${VISION}+${CUDA} torchaudio==${TO
 exec python3 -m pip download \
     --dest "$DEST" \
     --index-url "https://download.pytorch.org/whl/${CUDA}" \
-    --extra-index-url "https://pypi.tuna.tsinghua.edu.cn/simple" \
+    --extra-index-url "https://pypi.org/simple" \
     --python-version "$PY" --implementation cp --abi "$ABI" \
     "${PARGS[@]}" \
     --only-binary=:all: \
